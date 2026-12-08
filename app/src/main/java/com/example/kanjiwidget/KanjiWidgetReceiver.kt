@@ -2,7 +2,6 @@ package com.example.kanjiwidget
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
-import androidx.datastore.preferences.core.Preferences
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.work.Constraints
@@ -23,14 +22,27 @@ private val networkConstraint = Constraints.Builder()
     .setRequiredNetworkType(NetworkType.CONNECTED)
     .build()
 
-/** Einmalige Aktualisierung. force = true lädt auch dann neu, wenn das Kanji von heute schon da ist. */
-fun enqueueKanjiUpdate(context: Context, force: Boolean) {
+/**
+ * Einmalige Aktualisierung.
+ * force = true: auch laden, wenn das Kanji von heute schon da ist.
+ * random = true: zufälliges neues Kanji statt dem Kanji des Tages.
+ */
+fun enqueueKanjiUpdate(context: Context, force: Boolean, random: Boolean = false) {
     val request = OneTimeWorkRequestBuilder<KanjiWorker>()
         .setConstraints(networkConstraint)
-        .setInputData(workDataOf("force" to force))
+        .setInputData(workDataOf("force" to force, "random" to random))
         .build()
     WorkManager.getInstance(context)
         .enqueueUniqueWork("kanji_now", ExistingWorkPolicy.REPLACE, request)
+}
+
+/** Baut (falls noch nicht vorhanden) die JLPT-Liste im Hintergrund auf. */
+fun enqueueIndexBuild(context: Context) {
+    val request = OneTimeWorkRequestBuilder<KanjiIndexWorker>()
+        .setConstraints(networkConstraint)
+        .build()
+    WorkManager.getInstance(context)
+        .enqueueUniqueWork("jlpt_index", ExistingWorkPolicy.KEEP, request)
 }
 
 /** Prüft alle 3 Stunden, ob es ein neues Kanji für den heutigen Tag gibt. */
@@ -66,11 +78,23 @@ class KanjiWorker(ctx: Context, params: WorkerParameters) :
 
     override suspend fun doWork(): Result = try {
         val force = inputData.getBoolean("force", false)
-        val prefs: Preferences = applicationContext.settingsStore.data.first()
+        val random = inputData.getBoolean("random", false)
+        val prefs = applicationContext.settingsStore.data.first()
         val upToDate = prefs.cachedKanji()?.date == LocalDate.now().toString()
         if (force || !upToDate) {
-            updateKanjiWidget(applicationContext)
+            updateKanjiWidget(applicationContext, random)
         }
+        Result.success()
+    } catch (e: Exception) {
+        Result.retry()
+    }
+}
+
+class KanjiIndexWorker(ctx: Context, params: WorkerParameters) :
+    CoroutineWorker(ctx, params) {
+
+    override suspend fun doWork(): Result = try {
+        JlptIndex.ensure(applicationContext)
         Result.success()
     } catch (e: Exception) {
         Result.retry()

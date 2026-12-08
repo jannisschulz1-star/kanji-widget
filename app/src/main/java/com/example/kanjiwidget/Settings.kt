@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.glance.appwidget.updateAll
 import kotlinx.serialization.Serializable
@@ -25,7 +26,7 @@ data class WidgetSettings(
     val showKun: Boolean = true,
     val showWords: Boolean = true,
     val wordCount: Int = 3,
-    val showWordReading: Boolean = true,
+    val showWordReading: Boolean = true,   // Furigana über den Vokabeln
     val showWordMeaning: Boolean = true,
     val kanjiSize: Int = 56,
     val textSize: Int = 12,
@@ -50,6 +51,8 @@ object Keys {
     val darkText = booleanPreferencesKey("dark_text")
     val bgOpacity = intPreferencesKey("bg_opacity")
     val cache = stringPreferencesKey("cache_v2")
+    val levels = stringSetPreferencesKey("jlpt_levels_v2")
+    val jlptIndex = stringPreferencesKey("jlpt_index_v2")
 }
 
 fun Preferences.toSettings(): WidgetSettings {
@@ -79,7 +82,31 @@ suspend fun <T> Context.saveSetting(key: Preferences.Key<T>, value: T) {
     KanjiWidget().updateAll(this)
 }
 
-// ---------- Zwischengespeichertes Kanji (alle Daten, damit Einstellungen ohne Neuladen wirken) ----------
+// ---------- JLPT-Auswahl ----------
+// Schlüssel = Zahl der neuen JLPT-Skala (5 = N5 ... 1 = N1); "0" = ohne Level.
+
+val ALL_LEVELS = setOf("5", "4", "3", "2", "1", "0")
+
+val LEVEL_LABELS = listOf(
+    "5" to "N5",
+    "4" to "N4",
+    "3" to "N3",
+    "2" to "N2",
+    "1" to "N1",
+    "0" to "Ohne JLPT-Level"
+)
+
+fun jlptName(level: String): String = if (level == "0") "-" else "N$level"
+
+fun Preferences.levels(): Set<String> =
+    this[Keys.levels]?.takeIf { it.isNotEmpty() } ?: ALL_LEVELS
+
+fun Preferences.jlptIndex(): Map<String, List<String>>? =
+    this[Keys.jlptIndex]?.let {
+        runCatching { cacheJson.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+    }
+
+// ---------- Zwischengespeichertes Kanji ----------
 
 @Serializable
 data class CachedWord(
@@ -110,13 +137,15 @@ fun Preferences.cachedKanji(): CachedKanji? =
 
 // ---------- Aus Daten + Einstellungen werden die anzuzeigenden Zeilen ----------
 
+data class WordLine(val written: String, val reading: String, val gloss: String)
+
 data class WidgetContent(
     val kanji: String,
     val info: String,
     val meanings: String,
     val on: String,
     val kun: String,
-    val words: List<String>
+    val words: List<WordLine>
 )
 
 private fun gradeLabel(g: Int): String = when (g) {
@@ -134,16 +163,16 @@ fun buildContent(d: CachedKanji, s: WidgetSettings): WidgetContent {
 
     val meanings =
         if (s.showMeanings) d.meanings.take(s.meaningCount).joinToString(", ") else ""
-    val on = if (s.showOn && d.on.isNotEmpty()) "音 " + d.on.joinToString("、") else ""
-    val kun = if (s.showKun && d.kun.isNotEmpty()) "訓 " + d.kun.joinToString("、") else ""
+    val on = if (s.showOn && d.on.isNotEmpty()) "音: " + d.on.joinToString("、") else ""
+    val kun = if (s.showKun && d.kun.isNotEmpty()) "訓: " + d.kun.joinToString("、") else ""
 
     val words = if (s.showWords) {
         d.words.take(s.wordCount).map { w ->
-            buildString {
-                append(w.written)
-                if (s.showWordReading && w.reading.isNotBlank()) append(" (${w.reading})")
-                if (s.showWordMeaning && w.gloss.isNotBlank()) append(" - ${w.gloss}")
-            }
+            WordLine(
+                written = w.written,
+                reading = if (s.showWordReading) w.reading else "",
+                gloss = if (s.showWordMeaning) w.gloss else ""
+            )
         }
     } else emptyList()
 

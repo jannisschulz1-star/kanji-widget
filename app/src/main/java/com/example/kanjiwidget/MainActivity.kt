@@ -2,22 +2,26 @@ package com.example.kanjiwidget
 
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -51,6 +55,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         scheduleKanjiUpdates(this)
         enqueueKanjiUpdate(this, force = false)
+        enqueueIndexBuild(this)
         setContent {
             AppTheme {
                 Surface(Modifier.fillMaxSize()) { SettingsScreen() }
@@ -79,6 +84,14 @@ fun SettingsScreen() {
         .collectAsState(initial = emptyPreferences())
     val s = prefs.toSettings()
     val cache = prefs.cachedKanji()
+    val levels = prefs.levels()
+    val index = prefs.jlptIndex()
+
+    val version = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "?"
+    }
 
     fun <T> save(key: Preferences.Key<T>, value: T) {
         scope.launch { context.saveSetting(key, value) }
@@ -92,14 +105,46 @@ fun SettingsScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Kanji Widget", style = MaterialTheme.typography.headlineMedium)
+        // Ganz oben: neues, zufälliges Kanji
+        Button(
+            onClick = {
+                Toast.makeText(
+                    context,
+                    "Neues Kanji wird geladen (Internet nötig) ...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                enqueueKanjiUpdate(context, force = true, random = true)
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Neues Kanji") }
 
         Preview(cache, s)
 
-        Button(
-            onClick = { enqueueKanjiUpdate(context, force = true) },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Kanji jetzt neu laden") }
+        Section("Kanji aus welchen JLPT-Leveln?")
+        LEVEL_LABELS.forEach { (key, label) ->
+            val count = index?.get(key)?.size
+            val text = if (count != null) "$label  ($count Kanji)" else label
+            LevelRow(text, key in levels) { on ->
+                val updated = if (on) levels + key else levels - key
+                // mindestens ein Level muss ausgewählt bleiben
+                if (updated.isNotEmpty()) {
+                    scope.launch {
+                        context.saveSetting(Keys.levels, updated)
+                        enqueueKanjiUpdate(context, force = true, random = false)
+                    }
+                }
+            }
+        }
+        Text(
+            if (index == null) {
+                "Die JLPT-Daten (ca. 1 MB) werden einmalig geladen, Internet nötig. " +
+                    "Danach wirkt die Auswahl sofort."
+            } else {
+                "JLPT-Stufen nach Jonathan Waller (neue Skala, N3 und N2 getrennt). " +
+                    "\"Ohne JLPT-Level\" sind Kanji, die in keiner Stufe stehen."
+            },
+            style = MaterialTheme.typography.bodySmall
+        )
 
         Section("Allgemeine Infos")
         SwitchRow("JLPT-Level anzeigen", s.showJlpt) { save(Keys.showJlpt, it) }
@@ -111,15 +156,19 @@ fun SettingsScreen() {
         }
 
         Section("Aussprache")
-        SwitchRow("On-Lesung (音)", s.showOn) { save(Keys.showOn, it) }
-        SwitchRow("Kun-Lesung (訓)", s.showKun) { save(Keys.showKun, it) }
+        SwitchRow("On-Lesung (音:)", s.showOn) { save(Keys.showOn, it) }
+        SwitchRow("Kun-Lesung (訓:)", s.showKun) { save(Keys.showKun, it) }
 
         Section("Vokabeln")
         SwitchRow("Vokabeln anzeigen", s.showWords) { save(Keys.showWords, it) }
         if (s.showWords) {
             SliderRow("Anzahl Vokabeln", s.wordCount, 1..5) { save(Keys.wordCount, it) }
-            SwitchRow("Lesung der Vokabel", s.showWordReading) { save(Keys.showWordReading, it) }
-            SwitchRow("Bedeutung der Vokabel", s.showWordMeaning) { save(Keys.showWordMeaning, it) }
+            SwitchRow("Furigana über den Wörtern", s.showWordReading) {
+                save(Keys.showWordReading, it)
+            }
+            SwitchRow("Bedeutung der Vokabel", s.showWordMeaning) {
+                save(Keys.showWordMeaning, it)
+            }
         }
 
         Section("Aussehen")
@@ -136,10 +185,17 @@ fun SettingsScreen() {
                 "Sperrbildschirm: Ob und wie Widgets dort erscheinen, entscheidet dein Handy " +
                 "(Hersteller und Android-Version). Suche in den Einstellungen nach " +
                 "\"Sperrbildschirm\" und schau, ob es dort eine Widget-Option gibt. " +
-                "Das Widget ist dafür vorbereitet und passt sich der Größe an. " +
-                "Bei kleiner Fläche zeigt es nur eine kompakte Version.\n\n" +
+                "Bei kleiner Fläche zeigt das Widget nur eine kompakte Version.\n\n" +
                 "Ein Tipp auf das Widget öffnet das Kanji auf jisho.org.",
             style = MaterialTheme.typography.bodyMedium
+        )
+
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+        Text(
+            "Version $version",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -155,6 +211,14 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun LevelRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = onChange)
+        Text(label)
     }
 }
 
@@ -185,6 +249,7 @@ private fun SliderRow(
 private fun Preview(d: CachedKanji?, s: WidgetSettings) {
     val textColor = if (s.darkText) Color.Black else Color.White
     val bg = (if (s.darkText) Color.White else Color.Black).copy(alpha = s.bgOpacity / 100f)
+    val furiganaSize = (s.textSize - 4).coerceAtLeast(7)
 
     Box(
         Modifier
@@ -194,7 +259,7 @@ private fun Preview(d: CachedKanji?, s: WidgetSettings) {
     ) {
         if (d == null) {
             Text(
-                "Noch kein Kanji geladen. Internet an und \"Kanji jetzt neu laden\" tippen.",
+                "Noch kein Kanji geladen. Internet an und \"Neues Kanji\" tippen.",
                 Modifier.padding(8.dp)
             )
             return@Box
@@ -220,8 +285,24 @@ private fun Preview(d: CachedKanji?, s: WidgetSettings) {
                 }
                 if (c.on.isNotEmpty()) Text(c.on, color = textColor, fontSize = s.textSize.sp)
                 if (c.kun.isNotEmpty()) Text(c.kun, color = textColor, fontSize = s.textSize.sp)
-                c.words.forEach {
-                    Text(it, color = textColor, fontSize = (s.textSize - 1).sp, maxLines = 1)
+                c.words.forEach { w ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (w.reading.isNotEmpty()) {
+                                Text(w.reading, color = textColor, fontSize = furiganaSize.sp)
+                            }
+                            Text(w.written, color = textColor, fontSize = s.textSize.sp)
+                        }
+                        if (w.gloss.isNotEmpty()) {
+                            Text(
+                                " - ${w.gloss}",
+                                color = textColor,
+                                fontSize = (s.textSize - 1).sp,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -23,6 +23,7 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.text.FontWeight
@@ -31,6 +32,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
+import java.time.LocalDate
 
 class KanjiWidget : GlanceAppWidget() {
 
@@ -74,6 +76,8 @@ class KanjiWidget : GlanceAppWidget() {
             color = fg
         )
 
+        val furiganaSize = (s.textSize - 4).coerceAtLeast(7)
+
         Row(
             GlanceModifier.fillMaxSize().background(bg).padding(12.dp)
                 .clickable(actionStartActivity(intent)),
@@ -101,8 +105,24 @@ class KanjiWidget : GlanceAppWidget() {
                 }
                 if (!compact && c.words.isNotEmpty()) {
                     Spacer(GlanceModifier.height(4.dp))
-                    c.words.forEach {
-                        Text(it, maxLines = 1, style = style(s.textSize - 1))
+                    c.words.forEach { w ->
+                        // Furigana: die Lesung steht klein über dem Wort
+                        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (w.reading.isNotEmpty()) {
+                                    Text(w.reading, maxLines = 1, style = style(furiganaSize))
+                                }
+                                Text(w.written, maxLines = 1, style = style(s.textSize))
+                            }
+                            if (w.gloss.isNotEmpty()) {
+                                Text(
+                                    " - ${w.gloss}",
+                                    GlanceModifier.defaultWeight(),
+                                    maxLines = 1,
+                                    style = style(s.textSize - 1)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -110,11 +130,38 @@ class KanjiWidget : GlanceAppWidget() {
     }
 }
 
-/** Lädt das Kanji des Tages, speichert es und zeichnet alle Widgets neu. */
-suspend fun updateKanjiWidget(context: Context) {
-    val today = KanjiRepository.loadToday()
+/**
+ * Wählt ein Kanji aus den gewählten JLPT-Leveln, lädt seine Daten und zeichnet das Widget neu.
+ * random = false: festes Kanji des Tages, random = true: zufälliges neues Kanji.
+ */
+suspend fun updateKanjiWidget(context: Context, random: Boolean = false) {
+    val prefs = context.settingsStore.data.first()
+    val levels = prefs.levels()
+    val all = KanjiRepository.joyoList()
+
+    // JLPT-Stufe (neue Skala) jedes Kanji
+    val index = JlptIndex.ensure(context)
+    val levelOf = HashMap<String, String>()
+    index.forEach { (level, kanjiList) -> kanjiList.forEach { levelOf[it] = level } }
+
+    val pool: List<String> = if (levels.containsAll(ALL_LEVELS)) {
+        all
+    } else {
+        all.filter { (levelOf[it] ?: "0") in levels }.ifEmpty { all }
+    }
+
+    val kanji = if (random) {
+        val current = prefs.cachedKanji()?.kanji
+        pool.filter { it != current }.ifEmpty { pool }.random()
+    } else {
+        // feste, aber durchgemischte Reihenfolge: jeder Tag ein anderes Kanji
+        val order = pool.shuffled(java.util.Random(42))
+        order[(LocalDate.now().toEpochDay() % order.size).toInt()]
+    }
+
+    val data = KanjiRepository.load(kanji, jlptName(levelOf[kanji] ?: "0"))
     context.settingsStore.edit {
-        it[Keys.cache] = cacheJson.encodeToString(today)
+        it[Keys.cache] = cacheJson.encodeToString(data)
     }
     KanjiWidget().updateAll(context)
 }
