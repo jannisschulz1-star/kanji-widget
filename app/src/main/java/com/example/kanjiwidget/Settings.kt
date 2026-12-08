@@ -1,0 +1,151 @@
+package com.example.kanjiwidget
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.glance.appwidget.updateAll
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+/** Alle Einstellungen, die das Aussehen des Widgets bestimmen. */
+data class WidgetSettings(
+    val showJlpt: Boolean = true,
+    val showStrokes: Boolean = true,
+    val showGrade: Boolean = false,
+    val showMeanings: Boolean = true,
+    val meaningCount: Int = 3,
+    val showOn: Boolean = true,
+    val showKun: Boolean = true,
+    val showWords: Boolean = true,
+    val wordCount: Int = 3,
+    val showWordReading: Boolean = true,
+    val showWordMeaning: Boolean = true,
+    val kanjiSize: Int = 56,
+    val textSize: Int = 12,
+    val darkText: Boolean = false,
+    val bgOpacity: Int = 80
+)
+
+object Keys {
+    val showJlpt = booleanPreferencesKey("show_jlpt")
+    val showStrokes = booleanPreferencesKey("show_strokes")
+    val showGrade = booleanPreferencesKey("show_grade")
+    val showMeanings = booleanPreferencesKey("show_meanings")
+    val meaningCount = intPreferencesKey("meaning_count")
+    val showOn = booleanPreferencesKey("show_on")
+    val showKun = booleanPreferencesKey("show_kun")
+    val showWords = booleanPreferencesKey("show_words")
+    val wordCount = intPreferencesKey("word_count")
+    val showWordReading = booleanPreferencesKey("show_word_reading")
+    val showWordMeaning = booleanPreferencesKey("show_word_meaning")
+    val kanjiSize = intPreferencesKey("kanji_size")
+    val textSize = intPreferencesKey("text_size")
+    val darkText = booleanPreferencesKey("dark_text")
+    val bgOpacity = intPreferencesKey("bg_opacity")
+    val cache = stringPreferencesKey("cache_v2")
+}
+
+fun Preferences.toSettings(): WidgetSettings {
+    val d = WidgetSettings()
+    return WidgetSettings(
+        showJlpt = this[Keys.showJlpt] ?: d.showJlpt,
+        showStrokes = this[Keys.showStrokes] ?: d.showStrokes,
+        showGrade = this[Keys.showGrade] ?: d.showGrade,
+        showMeanings = this[Keys.showMeanings] ?: d.showMeanings,
+        meaningCount = this[Keys.meaningCount] ?: d.meaningCount,
+        showOn = this[Keys.showOn] ?: d.showOn,
+        showKun = this[Keys.showKun] ?: d.showKun,
+        showWords = this[Keys.showWords] ?: d.showWords,
+        wordCount = this[Keys.wordCount] ?: d.wordCount,
+        showWordReading = this[Keys.showWordReading] ?: d.showWordReading,
+        showWordMeaning = this[Keys.showWordMeaning] ?: d.showWordMeaning,
+        kanjiSize = this[Keys.kanjiSize] ?: d.kanjiSize,
+        textSize = this[Keys.textSize] ?: d.textSize,
+        darkText = this[Keys.darkText] ?: d.darkText,
+        bgOpacity = this[Keys.bgOpacity] ?: d.bgOpacity
+    )
+}
+
+/** Speichert eine Einstellung und zeichnet das Widget sofort neu. */
+suspend fun <T> Context.saveSetting(key: Preferences.Key<T>, value: T) {
+    settingsStore.edit { it[key] = value }
+    KanjiWidget().updateAll(this)
+}
+
+// ---------- Zwischengespeichertes Kanji (alle Daten, damit Einstellungen ohne Neuladen wirken) ----------
+
+@Serializable
+data class CachedWord(
+    val written: String = "",
+    val reading: String = "",
+    val gloss: String = ""
+)
+
+@Serializable
+data class CachedKanji(
+    val kanji: String,
+    val jlpt: String = "-",
+    val grade: Int? = null,
+    val strokes: Int = 0,
+    val meanings: List<String> = emptyList(),
+    val on: List<String> = emptyList(),
+    val kun: List<String> = emptyList(),
+    val words: List<CachedWord> = emptyList(),
+    val date: String = ""
+)
+
+val cacheJson = Json { ignoreUnknownKeys = true }
+
+fun Preferences.cachedKanji(): CachedKanji? =
+    this[Keys.cache]?.let {
+        runCatching { cacheJson.decodeFromString<CachedKanji>(it) }.getOrNull()
+    }
+
+// ---------- Aus Daten + Einstellungen werden die anzuzeigenden Zeilen ----------
+
+data class WidgetContent(
+    val kanji: String,
+    val info: String,
+    val meanings: String,
+    val on: String,
+    val kun: String,
+    val words: List<String>
+)
+
+private fun gradeLabel(g: Int): String = when (g) {
+    in 1..6 -> "Klasse $g"
+    8 -> "Sekundarstufe"
+    else -> "Jinmeiyō"
+}
+
+fun buildContent(d: CachedKanji, s: WidgetSettings): WidgetContent {
+    val info = buildList {
+        if (s.showJlpt && d.jlpt != "-") add("JLPT ${d.jlpt}")
+        if (s.showStrokes && d.strokes > 0) add("${d.strokes} Striche")
+        if (s.showGrade && d.grade != null) add(gradeLabel(d.grade))
+    }.joinToString(" | ")
+
+    val meanings =
+        if (s.showMeanings) d.meanings.take(s.meaningCount).joinToString(", ") else ""
+    val on = if (s.showOn && d.on.isNotEmpty()) "音 " + d.on.joinToString("、") else ""
+    val kun = if (s.showKun && d.kun.isNotEmpty()) "訓 " + d.kun.joinToString("、") else ""
+
+    val words = if (s.showWords) {
+        d.words.take(s.wordCount).map { w ->
+            buildString {
+                append(w.written)
+                if (s.showWordReading && w.reading.isNotBlank()) append(" (${w.reading})")
+                if (s.showWordMeaning && w.gloss.isNotBlank()) append(" - ${w.gloss}")
+            }
+        }
+    } else emptyList()
+
+    return WidgetContent(d.kanji, info, meanings, on, kun, words)
+}

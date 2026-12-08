@@ -18,7 +18,11 @@ data class KanjiInfo(
 )
 
 @Serializable
-data class WordVariant(val written: String = "", val pronounced: String = "")
+data class WordVariant(
+    val written: String = "",
+    val pronounced: String = "",
+    val priorities: List<String> = emptyList()
+)
 
 @Serializable
 data class WordMeaning(val glosses: List<String> = emptyList())
@@ -28,8 +32,6 @@ data class Word(
     val variants: List<WordVariant> = emptyList(),
     val meanings: List<WordMeaning> = emptyList()
 )
-
-data class DailyKanji(val info: KanjiInfo, val words: List<Word>)
 
 object KanjiRepository {
     private val client = OkHttpClient()
@@ -44,20 +46,42 @@ object KanjiRepository {
         }
     }
 
-    fun loadToday(): DailyKanji {
-        val all = json.decodeFromString<List<String>>(get("/kanji/jouyou"))
-        val index = (LocalDate.now().toEpochDay() % all.size).toInt()
-        val kanji = all[index]
-        val info = json.decodeFromString<KanjiInfo>(get("/kanji/$kanji"))
-        val words = json.decodeFromString<List<Word>>(get("/words/$kanji")).take(4)
-        return DailyKanji(info, words)
+    private fun jlptLabel(jlpt: Int?): String = when (jlpt) {
+        4 -> "N5"
+        3 -> "N4"
+        2 -> "N3/N2"
+        1 -> "N1"
+        else -> "-"
     }
-}
 
-fun KanjiInfo.jlptLabel(): String = when (jlpt) {
-    4 -> "N5"
-    3 -> "N4"
-    2 -> "N3/N2"
-    1 -> "N1"
-    else -> "-"
+    /** Lädt das Kanji des Tages mit allen Daten. */
+    fun loadToday(): CachedKanji {
+        val all = json.decodeFromString<List<String>>(get("/kanji/joyo"))
+        val kanji = all[(LocalDate.now().toEpochDay() % all.size).toInt()]
+        val info = json.decodeFromString<KanjiInfo>(get("/kanji/$kanji"))
+        val words = json.decodeFromString<List<Word>>(get("/words/$kanji"))
+            // häufige Wörter (mit Prioritäts-Markierung) zuerst
+            .sortedBy { w -> if (w.variants.any { it.priorities.isNotEmpty() }) 0 else 1 }
+            .take(6)
+            .mapNotNull { w ->
+                val v = w.variants.firstOrNull() ?: return@mapNotNull null
+                CachedWord(
+                    written = v.written,
+                    reading = v.pronounced,
+                    gloss = w.meanings.firstOrNull()?.glosses?.take(2)?.joinToString("; ") ?: ""
+                )
+            }
+
+        return CachedKanji(
+            kanji = info.kanji,
+            jlpt = jlptLabel(info.jlpt),
+            grade = info.grade,
+            strokes = info.stroke_count,
+            meanings = info.meanings,
+            on = info.on_readings,
+            kun = info.kun_readings,
+            words = words,
+            date = LocalDate.now().toString()
+        )
+    }
 }

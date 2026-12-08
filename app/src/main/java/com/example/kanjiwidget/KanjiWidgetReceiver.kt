@@ -2,6 +2,7 @@ package com.example.kanjiwidget
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.work.Constraints
@@ -13,18 +14,33 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 private val networkConstraint = Constraints.Builder()
     .setRequiredNetworkType(NetworkType.CONNECTED)
     .build()
 
-fun enqueueKanjiUpdate(context: Context) {
+/** Einmalige Aktualisierung. force = true lädt auch dann neu, wenn das Kanji von heute schon da ist. */
+fun enqueueKanjiUpdate(context: Context, force: Boolean) {
     val request = OneTimeWorkRequestBuilder<KanjiWorker>()
         .setConstraints(networkConstraint)
+        .setInputData(workDataOf("force" to force))
         .build()
     WorkManager.getInstance(context)
         .enqueueUniqueWork("kanji_now", ExistingWorkPolicy.REPLACE, request)
+}
+
+/** Prüft alle 3 Stunden, ob es ein neues Kanji für den heutigen Tag gibt. */
+fun scheduleKanjiUpdates(context: Context) {
+    val request = PeriodicWorkRequestBuilder<KanjiWorker>(3, TimeUnit.HOURS)
+        .setConstraints(networkConstraint)
+        .build()
+    WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        "daily_kanji", ExistingPeriodicWorkPolicy.UPDATE, request
+    )
 }
 
 class KanjiWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -32,12 +48,7 @@ class KanjiWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        val request = PeriodicWorkRequestBuilder<KanjiWorker>(1, TimeUnit.DAYS)
-            .setConstraints(networkConstraint)
-            .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            "daily_kanji", ExistingPeriodicWorkPolicy.UPDATE, request
-        )
+        scheduleKanjiUpdates(context)
     }
 
     override fun onUpdate(
@@ -46,14 +57,20 @@ class KanjiWidgetReceiver : GlanceAppWidgetReceiver() {
         appWidgetIds: IntArray
     ) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        enqueueKanjiUpdate(context)
+        enqueueKanjiUpdate(context, force = false)
     }
 }
 
 class KanjiWorker(ctx: Context, params: WorkerParameters) :
     CoroutineWorker(ctx, params) {
+
     override suspend fun doWork(): Result = try {
-        updateKanjiWidget(applicationContext)
+        val force = inputData.getBoolean("force", false)
+        val prefs: Preferences = applicationContext.settingsStore.data.first()
+        val upToDate = prefs.cachedKanji()?.date == LocalDate.now().toString()
+        if (force || !upToDate) {
+            updateKanjiWidget(applicationContext)
+        }
         Result.success()
     } catch (e: Exception) {
         Result.retry()
