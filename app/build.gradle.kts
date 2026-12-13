@@ -1,3 +1,6 @@
+import java.net.HttpURLConnection
+import java.net.URL
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -79,7 +82,7 @@ val downloadFonts by tasks.registering {
             var ok = false
             for (u in urls) {
                 try {
-                    val conn = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                    val conn = URL(u).openConnection() as HttpURLConnection
                     conn.connectTimeout = 20_000
                     conn.readTimeout = 120_000
                     conn.instanceFollowRedirects = true
