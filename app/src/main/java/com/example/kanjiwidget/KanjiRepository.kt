@@ -92,15 +92,48 @@ object KanjiRepository {
         grouped
     }
 
+    /**
+     * Bewertet eine Schreibweise nach Häufigkeit (kleiner = wichtiger).
+     * Grundlage sind die Markierungen des Wörterbuchs: nf01 bis nf48 (Häufigkeitsstufe,
+     * nf01 = häufigste Wörter) sowie ichi1, news1, spec1, gai1 (gängige Wörter).
+     * Wörter ganz ohne Markierung gelten als selten und stehen am Ende.
+     */
+    private fun variantScore(v: WordVariant): Int {
+        val tags = v.priorities
+        val nf = tags.mapNotNull { t ->
+            if (t.startsWith("nf")) t.drop(2).toIntOrNull() else null
+        }.minOrNull()
+        var score = if (nf != null) nf * 10 else 600
+        if ("ichi1" in tags) score -= 80
+        if ("news1" in tags) score -= 80
+        if ("spec1" in tags) score -= 60
+        if ("gai1" in tags) score -= 40
+        if ("ichi2" in tags) score -= 20
+        if ("news2" in tags) score -= 20
+        if ("spec2" in tags) score -= 15
+        if ("gai2" in tags) score -= 10
+        if (tags.isEmpty()) score += 1000
+        return score
+    }
+
     /** Lädt alle Daten (Lesungen, Bedeutungen, Vokabeln) eines Kanji. */
     suspend fun load(kanji: String, jlptLabel: String): CachedKanji = withContext(Dispatchers.IO) {
         val info = json.decodeFromString<KanjiInfo>(fetchWithRetry("$BASE/kanji/$kanji"))
         val words = json.decodeFromString<List<Word>>(fetchWithRetry("$BASE/words/$kanji"))
-            // häufige Wörter (mit Prioritäts-Markierung) zuerst
-            .sortedBy { w -> if (w.variants.any { it.priorities.isNotEmpty() }) 0 else 1 }
-            .take(6)
             .mapNotNull { w ->
-                val v = w.variants.firstOrNull() ?: return@mapNotNull null
+                // die Schreibweise nehmen, die das Kanji enthält und am häufigsten ist
+                val candidates = w.variants.filter { kanji in it.written }.ifEmpty { w.variants }
+                val best = candidates.minByOrNull { variantScore(it) } ?: return@mapNotNull null
+                Triple(w, best, variantScore(best))
+            }
+            .sortedWith(
+                compareBy<Triple<Word, WordVariant, Int>>(
+                    { it.third },
+                    { it.second.written.length }
+                )
+            )
+            .take(6)
+            .map { (w, v, _) ->
                 CachedWord(
                     written = v.written,
                     reading = v.pronounced,

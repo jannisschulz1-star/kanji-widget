@@ -31,7 +31,8 @@ data class WidgetSettings(
     val kanjiSize: Int = 56,
     val textSize: Int = 12,
     val darkText: Boolean = false,
-    val bgOpacity: Int = 80
+    val bgOpacity: Int = 80,
+    val fontStyle: Int = 0   // 0 = serifenlos, 1 = Serifen, 2 = traditionell
 )
 
 object Keys {
@@ -50,6 +51,8 @@ object Keys {
     val textSize = intPreferencesKey("text_size")
     val darkText = booleanPreferencesKey("dark_text")
     val bgOpacity = intPreferencesKey("bg_opacity")
+    val fontStyle = intPreferencesKey("font_style")
+    val history = stringPreferencesKey("history_v1")
     val cache = stringPreferencesKey("cache_v2")
     val levels = stringSetPreferencesKey("jlpt_levels_v2")
     val jlptIndex = stringPreferencesKey("jlpt_index_v2")
@@ -72,7 +75,8 @@ fun Preferences.toSettings(): WidgetSettings {
         kanjiSize = this[Keys.kanjiSize] ?: d.kanjiSize,
         textSize = this[Keys.textSize] ?: d.textSize,
         darkText = this[Keys.darkText] ?: d.darkText,
-        bgOpacity = this[Keys.bgOpacity] ?: d.bgOpacity
+        bgOpacity = this[Keys.bgOpacity] ?: d.bgOpacity,
+        fontStyle = this[Keys.fontStyle] ?: d.fontStyle
     )
 }
 
@@ -134,6 +138,19 @@ fun Preferences.cachedKanji(): CachedKanji? =
     this[Keys.cache]?.let {
         runCatching { cacheJson.decodeFromString<CachedKanji>(it) }.getOrNull()
     }
+
+// ---------- Verlauf: die zuletzt angezeigten Kanji ----------
+
+const val HISTORY_SIZE = 10
+
+fun Preferences.history(): List<CachedKanji> =
+    this[Keys.history]?.let {
+        runCatching { cacheJson.decodeFromString<List<CachedKanji>>(it) }.getOrNull()
+    } ?: emptyList()
+
+/** Stellt ein Kanji an die erste Stelle (ohne Doppelte), maximal HISTORY_SIZE Einträge. */
+fun List<CachedKanji>.withFront(k: CachedKanji): List<CachedKanji> =
+    (listOf(k) + filter { it.kanji != k.kanji }).take(HISTORY_SIZE)
 
 // ---------- Aus Daten + Einstellungen werden die anzuzeigenden Zeilen ----------
 

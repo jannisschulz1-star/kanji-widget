@@ -10,6 +10,8 @@ import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -26,6 +28,7 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -33,6 +36,7 @@ import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import java.time.LocalDate
+import android.graphics.Color as AndroidColor
 
 class KanjiWidget : GlanceAppWidget() {
 
@@ -43,11 +47,25 @@ class KanjiWidget : GlanceAppWidget() {
         val prefs = context.settingsStore.data.first()
         val settings = prefs.toSettings()
         val data = prefs.cachedKanji()
-        provideContent { Content(data, settings) }
+
+        // Das Kanji wird als Bild in der gewählten Schrift gezeichnet
+        val colorInt = if (settings.darkText) AndroidColor.BLACK else AndroidColor.WHITE
+        val big = data?.let {
+            renderKanji(context, it.kanji, settings.kanjiSize, settings.fontStyle, colorInt)
+        }
+        val small = data?.let {
+            renderKanji(context, it.kanji, minOf(settings.kanjiSize, 40), settings.fontStyle, colorInt)
+        }
+        provideContent { Content(data, settings, big, small) }
     }
 
     @Composable
-    private fun Content(d: CachedKanji?, s: WidgetSettings) {
+    private fun Content(
+        d: CachedKanji?,
+        s: WidgetSettings,
+        big: RenderedKanji?,
+        small: RenderedKanji?
+    ) {
         val fg = ColorProvider(if (s.darkText) Color.Black else Color.White)
         val bgColor = (if (s.darkText) Color.White else Color.Black)
             .copy(alpha = s.bgOpacity / 100f)
@@ -66,6 +84,7 @@ class KanjiWidget : GlanceAppWidget() {
         val size = LocalSize.current
         val compact = size.height < 100.dp || size.width < 180.dp
         val c = buildContent(d, s)
+        val kanjiImage = if (compact) small else big
 
         val url = "https://jisho.org/search/" + Uri.encode("${d.kanji} #kanji")
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -87,8 +106,15 @@ class KanjiWidget : GlanceAppWidget() {
                 GlanceModifier.padding(end = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val kanjiSize = if (compact) minOf(s.kanjiSize, 40) else s.kanjiSize
-                Text(c.kanji, style = style(kanjiSize))
+                if (kanjiImage != null) {
+                    Image(
+                        provider = ImageProvider(kanjiImage.bitmap),
+                        contentDescription = d.kanji,
+                        modifier = GlanceModifier.size(kanjiImage.sizeDp.dp)
+                    )
+                } else {
+                    Text(c.kanji, style = style(s.kanjiSize))
+                }
                 if (!compact && c.info.isNotEmpty()) {
                     Text(c.info, maxLines = 2, style = style(11))
                 }
@@ -160,8 +186,19 @@ suspend fun updateKanjiWidget(context: Context, random: Boolean = false) {
     }
 
     val data = KanjiRepository.load(kanji, jlptName(levelOf[kanji] ?: "0"))
-    context.settingsStore.edit {
-        it[Keys.cache] = cacheJson.encodeToString(data)
+    context.settingsStore.edit { p ->
+        p[Keys.cache] = cacheJson.encodeToString(data)
+        p[Keys.history] = cacheJson.encodeToString(p.history().withFront(data))
+    }
+    KanjiWidget().updateAll(context)
+}
+
+/** Zeigt ein Kanji aus dem Verlauf wieder im Widget an. */
+suspend fun showKanjiFromHistory(context: Context, entry: CachedKanji) {
+    val today = entry.copy(date = LocalDate.now().toString())
+    context.settingsStore.edit { p ->
+        p[Keys.cache] = cacheJson.encodeToString(today)
+        p[Keys.history] = cacheJson.encodeToString(p.history().withFront(today))
     }
     KanjiWidget().updateAll(context)
 }
