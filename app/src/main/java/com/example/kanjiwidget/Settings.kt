@@ -53,6 +53,7 @@ object Keys {
     val bgOpacity = intPreferencesKey("bg_opacity")
     val fontStyle = intPreferencesKey("font_style")
     val history = stringPreferencesKey("history_v1")
+    val language = stringPreferencesKey("language")
     val cache = stringPreferencesKey("cache_v2")
     val levels = stringSetPreferencesKey("jlpt_levels_v2")
     val jlptIndex = stringPreferencesKey("jlpt_index_v2")
@@ -165,17 +166,11 @@ data class WidgetContent(
     val words: List<WordLine>
 )
 
-private fun gradeLabel(g: Int): String = when (g) {
-    in 1..6 -> "Klasse $g"
-    8 -> "Sekundarstufe"
-    else -> "Jinmeiyō"
-}
-
-fun buildContent(d: CachedKanji, s: WidgetSettings): WidgetContent {
+fun buildContent(d: CachedKanji, s: WidgetSettings, str: Strings): WidgetContent {
     val info = buildList {
         if (s.showJlpt && d.jlpt != "-") add("JLPT ${d.jlpt}")
-        if (s.showStrokes && d.strokes > 0) add("${d.strokes} Striche")
-        if (s.showGrade && d.grade != null) add(gradeLabel(d.grade))
+        if (s.showStrokes && d.strokes > 0) add(str.strokes(d.strokes))
+        if (s.showGrade && d.grade != null) add(str.grade(d.grade))
     }.joinToString(" | ")
 
     val meanings =

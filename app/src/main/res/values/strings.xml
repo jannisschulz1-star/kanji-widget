@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Kanji Widget</string>
-    <string name="widget_description">Zeigt jeden Tag ein neues Kanji</string>
+    <string name="app_name">Kyou no Kanji</string>
+    <string name="widget_description">Shows a new kanji every day</string>
 </resources>

@@ -1,5 +1,10 @@
+import java.awt.Color
+import java.awt.Font
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.imageio.ImageIO
 
 plugins {
     id("com.android.application")
@@ -16,8 +21,8 @@ android {
         applicationId = "com.example.kanjiwidget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 10
+        versionName = "1.0"
     }
 
     // Immer derselbe Schlüssel -> neue Versionen lassen sich über die alte installieren
@@ -106,4 +111,55 @@ val downloadFonts by tasks.registering {
     }
 }
 
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(downloadFonts) }
+// ---------- App-Icon: das Zeichen 字 in der kalligrafischen Schrift ----------
+// Schlägt das fehl, bleibt das mitgelieferte Ersatz-Icon bestehen.
+val iconFile = layout.projectDirectory
+    .file("src/main/res/drawable-nodpi/ic_launcher_foreground.png").asFile
+
+val generateIcon by tasks.registering {
+    dependsOn(downloadFonts)
+    doLast {
+        val fontFile = File(fontDir, "traditional.ttf")
+        if (!fontFile.exists()) {
+            println("Icon: Schrift fehlt, Ersatz-Icon bleibt")
+            return@doLast
+        }
+        try {
+            System.setProperty("java.awt.headless", "true")
+            val size = 432
+            val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+            val g = img.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.color = Color(0x1B, 0x1B, 0x1B)
+            val font = Font.createFont(Font.TRUETYPE_FONT, fontFile).deriveFont(200f)
+            val shape = font.createGlyphVector(g.fontRenderContext, "字").outline
+            val b = shape.bounds2D
+            val scale = 236.0 / maxOf(b.width, b.height)
+            g.translate(size / 2.0, size / 2.0)
+            g.scale(scale, scale)
+            g.translate(-b.centerX, -b.centerY)
+            g.fill(shape)
+            g.dispose()
+
+            var filled = 0
+            for (y in 0 until size) for (x in 0 until size) {
+                if ((img.getRGB(x, y) ushr 24) > 0) filled++
+            }
+            if (filled < 2000) {
+                println("Icon: Zeichen wurde nicht gezeichnet, Ersatz-Icon bleibt")
+            } else {
+                val tmp = File(temporaryDir, "icon.png")
+                ImageIO.write(img, "png", tmp)
+                tmp.copyTo(iconFile, overwrite = true)
+                println("Icon aus Schrift erzeugt ($filled Pixel)")
+            }
+        } catch (e: Throwable) {
+            println("Icon: Fehler (${e}), Ersatz-Icon bleibt")
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(downloadFonts)
+    dependsOn(generateIcon)
+}

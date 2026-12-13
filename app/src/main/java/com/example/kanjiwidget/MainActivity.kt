@@ -63,6 +63,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,20 +91,19 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-private val FONT_OPTIONS = listOf(
-    KanjiFonts.SANS to "Serifenlos (Gothic)",
-    KanjiFonts.SERIF to "Serifen (Mincho)",
-    KanjiFonts.TRADITIONAL to "Traditionell (kalligrafisch)"
-)
-
 private fun openJisho(context: Context, kanji: String) {
     val url = "https://jisho.org/search/" + Uri.encode("$kanji #kanji")
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 }
 
-private fun niceDate(iso: String): String =
-    runCatching { LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("dd.MM.yyyy")) }
-        .getOrDefault(iso)
+private fun niceDate(iso: String, lang: String): String = runCatching {
+    val date = LocalDate.parse(iso)
+    if (lang == "de") {
+        date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+    } else {
+        date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH))
+    }
+}.getOrDefault(iso)
 
 @Composable
 fun SettingsScreen() {
@@ -112,6 +112,8 @@ fun SettingsScreen() {
     val prefs: Preferences by remember { context.settingsStore.data }
         .collectAsState(initial = emptyPreferences())
     val s = prefs.toSettings()
+    val str = prefs.strings()
+    val lang = prefs.lang()
     val cache = prefs.cachedKanji()
     val levels = prefs.levels()
     val index = prefs.jlptIndex()
@@ -128,6 +130,12 @@ fun SettingsScreen() {
         scope.launch { context.saveSetting(key, value) }
     }
 
+    val fontOptions = listOf(
+        KanjiFonts.SANS to str.fontSans,
+        KanjiFonts.SERIF to str.fontSerif,
+        KanjiFonts.TRADITIONAL to str.fontTrad
+    )
+
     Column(
         Modifier
             .fillMaxSize()
@@ -139,33 +147,42 @@ fun SettingsScreen() {
         // Ganz oben: neues, zufälliges Kanji
         Button(
             onClick = {
-                Toast.makeText(
-                    context,
-                    "Neues Kanji wird geladen (Internet nötig) ...",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(context, str.loadingToast, Toast.LENGTH_SHORT).show()
                 enqueueKanjiUpdate(context, force = true, random = true)
             },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Neues Kanji") }
+        ) { Text(str.newKanji) }
 
-        Preview(cache, s)
+        Preview(cache, s, str)
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TabButton("Einstellungen", tab == 0, Modifier.weight(1f)) { tab = 0 }
-            TabButton("Verlauf (${history.size})", tab == 1, Modifier.weight(1f)) { tab = 1 }
+            TabButton(str.tabSettings, tab == 0, Modifier.weight(1f)) { tab = 0 }
+            TabButton(str.tabHistory(history.size), tab == 1, Modifier.weight(1f)) { tab = 1 }
         }
 
         if (tab == 1) {
-            HistoryList(history, s) { entry ->
-                Toast.makeText(context, "Im Widget angezeigt", Toast.LENGTH_SHORT).show()
+            HistoryList(history, s, str, lang) { entry ->
                 scope.launch { showKanjiFromHistory(context, entry) }
             }
         } else {
-            Section("Kanji aus welchen JLPT-Leveln?")
+            Section("Sprache / Language")
+            listOf("de" to "Deutsch", "en" to "English").forEach { (code, name) ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { save(Keys.language, code) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = lang == code, onClick = { save(Keys.language, code) })
+                    Text(name)
+                }
+            }
+
+            Section(str.secLevels)
             LEVEL_LABELS.forEach { (key, label) ->
                 val count = index?.get(key)?.size
-                val text = if (count != null) "$label  ($count Kanji)" else label
+                val name = if (key == "0") str.noLevel else label
+                val text = if (count != null) "$name  ($count)" else name
                 LevelRow(text, key in levels) { on ->
                     val updated = if (on) levels + key else levels - key
                     // mindestens ein Level muss ausgewählt bleiben
@@ -177,20 +194,13 @@ fun SettingsScreen() {
                     }
                 }
             }
-            Text(
-                if (index == null) {
-                    "Die JLPT-Daten (ca. 1 MB) werden einmalig geladen, Internet nötig. " +
-                        "Danach wirkt die Auswahl sofort."
-                } else {
-                    "JLPT-Stufen nach Jonathan Waller (neue Skala, N3 und N2 getrennt). " +
-                        "\"Ohne JLPT-Level\" sind Kanji, die in keiner Stufe stehen."
-                },
-                style = MaterialTheme.typography.bodySmall
-            )
+            if (index == null) {
+                Text(str.jlptLoading, style = MaterialTheme.typography.bodySmall)
+            }
 
-            Section("Schriftart des Kanji")
+            Section(str.secFont)
             val sampleColor = MaterialTheme.colorScheme.onSurface.toArgb()
-            FONT_OPTIONS.forEach { (id, label) ->
+            fontOptions.forEach { (id, label) ->
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -204,76 +214,49 @@ fun SettingsScreen() {
                     Image(
                         bitmap = sample.bitmap.asImageBitmap(),
                         contentDescription = null,
-                        modifier = Modifier.size(sample.sizeDp.dp)
+                        modifier = Modifier.size(sample.widthDp.dp, sample.heightDp.dp)
                     )
                     Text(label, Modifier.padding(start = 8.dp))
                 }
             }
             if (!KanjiFonts.isBundled(context, s.fontStyle)) {
-                Text(
-                    "Hinweis: Diese Schriftdatei ist in dieser App-Version nicht enthalten " +
-                        "(Download beim Bauen fehlgeschlagen). Es wird eine System-Schrift genutzt.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Text(str.fontMissing, style = MaterialTheme.typography.bodySmall)
             }
 
-            Section("Allgemeine Infos")
-            SwitchRow("JLPT-Level anzeigen", s.showJlpt) { save(Keys.showJlpt, it) }
-            SwitchRow("Strichzahl anzeigen", s.showStrokes) { save(Keys.showStrokes, it) }
-            SwitchRow("Schulstufe anzeigen", s.showGrade) { save(Keys.showGrade, it) }
-            SwitchRow("Bedeutungen anzeigen", s.showMeanings) { save(Keys.showMeanings, it) }
+            Section(str.secInfo)
+            SwitchRow(str.showJlpt, s.showJlpt) { save(Keys.showJlpt, it) }
+            SwitchRow(str.showStrokes, s.showStrokes) { save(Keys.showStrokes, it) }
+            SwitchRow(str.showGrade, s.showGrade) { save(Keys.showGrade, it) }
+            SwitchRow(str.showMeanings, s.showMeanings) { save(Keys.showMeanings, it) }
             if (s.showMeanings) {
-                SliderRow("Anzahl Bedeutungen", s.meaningCount, 1..5) {
-                    save(Keys.meaningCount, it)
-                }
+                SliderRow(str.meaningCount, s.meaningCount, 1..5) { save(Keys.meaningCount, it) }
             }
 
-            Section("Aussprache")
-            SwitchRow("On-Lesung (音:)", s.showOn) { save(Keys.showOn, it) }
-            SwitchRow("Kun-Lesung (訓:)", s.showKun) { save(Keys.showKun, it) }
+            Section(str.secReadings)
+            SwitchRow(str.showOn, s.showOn) { save(Keys.showOn, it) }
+            SwitchRow(str.showKun, s.showKun) { save(Keys.showKun, it) }
 
-            Section("Vokabeln")
-            SwitchRow("Vokabeln anzeigen", s.showWords) { save(Keys.showWords, it) }
+            Section(str.secVocab)
+            SwitchRow(str.showVocab, s.showWords) { save(Keys.showWords, it) }
             if (s.showWords) {
-                SliderRow("Anzahl Vokabeln", s.wordCount, 1..5) { save(Keys.wordCount, it) }
-                SwitchRow("Furigana über den Wörtern", s.showWordReading) {
-                    save(Keys.showWordReading, it)
-                }
-                SwitchRow("Bedeutung der Vokabel", s.showWordMeaning) {
-                    save(Keys.showWordMeaning, it)
-                }
-                Text(
-                    "Die Vokabeln sind nach Häufigkeit sortiert, gängige Wörter zuerst.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                SliderRow(str.wordCount, s.wordCount, 1..5) { save(Keys.wordCount, it) }
+                SwitchRow(str.furigana, s.showWordReading) { save(Keys.showWordReading, it) }
+                SwitchRow(str.wordMeaning, s.showWordMeaning) { save(Keys.showWordMeaning, it) }
             }
 
-            Section("Aussehen")
-            SliderRow("Kanji-Größe", s.kanjiSize, 32..80) { save(Keys.kanjiSize, it) }
-            SliderRow("Textgröße", s.textSize, 9..16) { save(Keys.textSize, it) }
-            SliderRow("Hintergrund-Deckkraft", s.bgOpacity, 0..100, unit = " %") {
+            Section(str.secAppearance)
+            SliderRow(str.kanjiSize, s.kanjiSize, 32..80) { save(Keys.kanjiSize, it) }
+            SliderRow(str.textSize, s.textSize, 9..16) { save(Keys.textSize, it) }
+            SliderRow(str.bgOpacity, s.bgOpacity, 0..100, unit = " %") {
                 save(Keys.bgOpacity, it)
             }
-            SwitchRow("Dunkle Schrift (für hellen Hintergrund)", s.darkText) {
-                save(Keys.darkText, it)
-            }
-
-            Section("Widget platzieren")
-            Text(
-                "Homescreen: Freie Fläche lange drücken, Widgets, Kanji Widget.\n\n" +
-                    "Sperrbildschirm: Ob und wie Widgets dort erscheinen, entscheidet dein Handy " +
-                    "(Hersteller und Android-Version). Suche in den Einstellungen nach " +
-                    "\"Sperrbildschirm\" und schau, ob es dort eine Widget-Option gibt. " +
-                    "Bei kleiner Fläche zeigt das Widget nur eine kompakte Version.\n\n" +
-                    "Ein Tipp auf das Widget öffnet das Kanji auf jisho.org.",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            SwitchRow(str.darkText, s.darkText) { save(Keys.darkText, it) }
         }
 
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
         Text(
-            "Version $version",
+            "Kyou no Kanji  ·  Version $version",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.fillMaxWidth()
         )
@@ -338,11 +321,13 @@ private fun SliderRow(
 private fun HistoryList(
     history: List<CachedKanji>,
     s: WidgetSettings,
+    str: Strings,
+    lang: String,
     onShow: (CachedKanji) -> Unit
 ) {
     val context = LocalContext.current
     if (history.isEmpty()) {
-        Text("Noch kein Verlauf. Sobald Kanji angezeigt wurden, erscheinen sie hier.")
+        Text(str.emptyHistory)
         return
     }
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -361,7 +346,7 @@ private fun HistoryList(
             Image(
                 bitmap = img.bitmap.asImageBitmap(),
                 contentDescription = h.kanji,
-                modifier = Modifier.size(img.sizeDp.dp)
+                modifier = Modifier.size(img.widthDp.dp, img.heightDp.dp)
             )
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(
@@ -378,22 +363,18 @@ private fun HistoryList(
                     Text(details, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 if (h.date.isNotEmpty()) {
-                    Text(niceDate(h.date), style = MaterialTheme.typography.labelSmall)
+                    Text(niceDate(h.date, lang), style = MaterialTheme.typography.labelSmall)
                 }
             }
-            TextButton(onClick = { onShow(h) }) { Text("Ins Widget") }
+            TextButton(onClick = { onShow(h) }) { Text(str.toWidget) }
         }
         HorizontalDivider()
     }
-    Text(
-        "Tipp auf einen Eintrag öffnet jisho.org. \"Ins Widget\" zeigt dieses Kanji wieder im Widget.",
-        style = MaterialTheme.typography.bodySmall
-    )
 }
 
 /** Vorschau, die das Widget nachbildet. */
 @Composable
-private fun Preview(d: CachedKanji?, s: WidgetSettings) {
+private fun Preview(d: CachedKanji?, s: WidgetSettings, str: Strings) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -401,26 +382,25 @@ private fun Preview(d: CachedKanji?, s: WidgetSettings) {
             .padding(8.dp)
     ) {
         if (d == null) {
-            Text(
-                "Noch kein Kanji geladen. Internet an und \"Neues Kanji\" tippen.",
-                Modifier.padding(8.dp)
-            )
+            Text(str.emptyPreview, Modifier.padding(8.dp))
         } else {
-            PreviewContent(d, s)
+            PreviewContent(d, s, str)
         }
     }
 }
 
 @Composable
-private fun PreviewContent(d: CachedKanji, s: WidgetSettings) {
+private fun PreviewContent(d: CachedKanji, s: WidgetSettings, str: Strings) {
     val context = LocalContext.current
     val textColor = if (s.darkText) Color.Black else Color.White
     val bg = (if (s.darkText) Color.White else Color.Black).copy(alpha = s.bgOpacity / 100f)
-    val furiganaSize = (s.textSize - 4).coerceAtLeast(7)
-    val c = buildContent(d, s)
+    val c = buildContent(d, s, str)
     val colorInt = if (s.darkText) android.graphics.Color.BLACK else android.graphics.Color.WHITE
     val img = remember(d.kanji, s.kanjiSize, s.fontStyle, colorInt) {
         renderKanji(context, d.kanji, s.kanjiSize, s.fontStyle, colorInt)
+    }
+    val wordImages = remember(c.words, s.textSize, colorInt) {
+        c.words.map { renderWord(context, it.written, it.reading, s.textSize, colorInt) }
     }
 
     Row(
@@ -434,7 +414,7 @@ private fun PreviewContent(d: CachedKanji, s: WidgetSettings) {
             Image(
                 bitmap = img.bitmap.asImageBitmap(),
                 contentDescription = d.kanji,
-                modifier = Modifier.size(img.sizeDp.dp)
+                modifier = Modifier.size(img.widthDp.dp, img.heightDp.dp)
             )
             if (c.info.isNotEmpty()) Text(c.info, color = textColor, fontSize = 11.sp)
         }
@@ -447,13 +427,18 @@ private fun PreviewContent(d: CachedKanji, s: WidgetSettings) {
             }
             if (c.on.isNotEmpty()) Text(c.on, color = textColor, fontSize = s.textSize.sp)
             if (c.kun.isNotEmpty()) Text(c.kun, color = textColor, fontSize = s.textSize.sp)
-            c.words.forEach { w ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (w.reading.isNotEmpty()) {
-                            Text(w.reading, color = textColor, fontSize = furiganaSize.sp)
-                        }
-                        Text(w.written, color = textColor, fontSize = s.textSize.sp)
+            c.words.forEachIndexed { i, w ->
+                val wi = wordImages.getOrNull(i)
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 3.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    if (wi != null) {
+                        Image(
+                            bitmap = wi.bitmap.asImageBitmap(),
+                            contentDescription = w.written,
+                            modifier = Modifier.size(wi.widthDp.dp, wi.heightDp.dp)
+                        )
                     }
                     if (w.gloss.isNotEmpty()) {
                         Text(

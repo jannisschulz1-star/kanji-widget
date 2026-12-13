@@ -46,44 +46,52 @@ class KanjiWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val prefs = context.settingsStore.data.first()
         val settings = prefs.toSettings()
+        val str = prefs.strings()
         val data = prefs.cachedKanji()
 
-        // Das Kanji wird als Bild in der gewählten Schrift gezeichnet
+        // Kanji und Vokabeln werden als Bilder gezeichnet (eigene Schrift, enge Furigana)
         val colorInt = if (settings.darkText) AndroidColor.BLACK else AndroidColor.WHITE
+        val content = data?.let { buildContent(it, settings, str) }
         val big = data?.let {
             renderKanji(context, it.kanji, settings.kanjiSize, settings.fontStyle, colorInt)
         }
         val small = data?.let {
             renderKanji(context, it.kanji, minOf(settings.kanjiSize, 40), settings.fontStyle, colorInt)
         }
-        provideContent { Content(data, settings, big, small) }
+        val wordImages = content?.words?.map { w ->
+            renderWord(context, w.written, w.reading, settings.textSize, colorInt)
+        } ?: emptyList()
+
+        provideContent { Content(data, content, settings, str, big, small, wordImages) }
     }
 
     @Composable
     private fun Content(
         d: CachedKanji?,
+        c: WidgetContent?,
         s: WidgetSettings,
-        big: RenderedKanji?,
-        small: RenderedKanji?
+        str: Strings,
+        big: RenderedImage?,
+        small: RenderedImage?,
+        wordImages: List<RenderedImage>
     ) {
         val fg = ColorProvider(if (s.darkText) Color.Black else Color.White)
         val bgColor = (if (s.darkText) Color.White else Color.Black)
             .copy(alpha = s.bgOpacity / 100f)
         val bg = ColorProvider(bgColor)
 
-        if (d == null) {
+        if (d == null || c == null) {
             Row(
                 GlanceModifier.fillMaxSize().background(bg).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Lade Kanji ...", style = TextStyle(color = fg))
+                Text(str.widgetLoading, style = TextStyle(color = fg))
             }
             return
         }
 
         val size = LocalSize.current
         val compact = size.height < 100.dp || size.width < 180.dp
-        val c = buildContent(d, s)
         val kanjiImage = if (compact) small else big
 
         val url = "https://jisho.org/search/" + Uri.encode("${d.kanji} #kanji")
@@ -94,8 +102,6 @@ class KanjiWidget : GlanceAppWidget() {
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
             color = fg
         )
-
-        val furiganaSize = (s.textSize - 4).coerceAtLeast(7)
 
         Row(
             GlanceModifier.fillMaxSize().background(bg).padding(12.dp)
@@ -110,7 +116,9 @@ class KanjiWidget : GlanceAppWidget() {
                     Image(
                         provider = ImageProvider(kanjiImage.bitmap),
                         contentDescription = d.kanji,
-                        modifier = GlanceModifier.size(kanjiImage.sizeDp.dp)
+                        modifier = GlanceModifier.size(
+                            kanjiImage.widthDp.dp, kanjiImage.heightDp.dp
+                        )
                     )
                 } else {
                     Text(c.kanji, style = style(s.kanjiSize))
@@ -131,13 +139,19 @@ class KanjiWidget : GlanceAppWidget() {
                 }
                 if (!compact && c.words.isNotEmpty()) {
                     Spacer(GlanceModifier.height(4.dp))
-                    c.words.forEach { w ->
-                        // Furigana: die Lesung steht klein über dem Wort
-                        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (w.reading.isNotEmpty()) {
-                                    Text(w.reading, maxLines = 1, style = style(furiganaSize))
-                                }
+                    c.words.forEachIndexed { i, w ->
+                        val img = wordImages.getOrNull(i)
+                        Row(
+                            GlanceModifier.fillMaxWidth().padding(bottom = 3.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            if (img != null) {
+                                Image(
+                                    provider = ImageProvider(img.bitmap),
+                                    contentDescription = w.written,
+                                    modifier = GlanceModifier.size(img.widthDp.dp, img.heightDp.dp)
+                                )
+                            } else {
                                 Text(w.written, maxLines = 1, style = style(s.textSize))
                             }
                             if (w.gloss.isNotEmpty()) {
