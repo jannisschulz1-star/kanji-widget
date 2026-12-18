@@ -13,9 +13,12 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
@@ -24,6 +27,7 @@ import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -36,6 +40,7 @@ import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import java.time.LocalDate
+import java.time.LocalDateTime
 import android.graphics.Color as AndroidColor
 
 class KanjiWidget : GlanceAppWidget() {
@@ -48,6 +53,7 @@ class KanjiWidget : GlanceAppWidget() {
         val settings = prefs.toSettings()
         val str = prefs.strings()
         val data = prefs.cachedKanji()
+        val isFav = data != null && prefs.favorites().any { it.kanji == data.kanji }
 
         // Kanji und Vokabeln werden als Bilder gezeichnet (eigene Schrift, enge Furigana)
         val colorInt = if (settings.darkText) AndroidColor.BLACK else AndroidColor.WHITE
@@ -62,7 +68,7 @@ class KanjiWidget : GlanceAppWidget() {
             renderWord(context, w.written, w.reading, settings.textSize, colorInt)
         } ?: emptyList()
 
-        provideContent { Content(data, content, settings, str, big, small, wordImages) }
+        provideContent { Content(data, content, settings, str, big, small, wordImages, isFav) }
     }
 
     @Composable
@@ -73,9 +79,11 @@ class KanjiWidget : GlanceAppWidget() {
         str: Strings,
         big: RenderedImage?,
         small: RenderedImage?,
-        wordImages: List<RenderedImage>
+        wordImages: List<RenderedImage>,
+        isFav: Boolean
     ) {
         val fg = ColorProvider(if (s.darkText) Color.Black else Color.White)
+        val gold = ColorProvider(Color(0xFFFFC107))
         val bgColor = (if (s.darkText) Color.White else Color.Black)
             .copy(alpha = s.bgOpacity / 100f)
         val bg = ColorProvider(bgColor)
@@ -104,7 +112,7 @@ class KanjiWidget : GlanceAppWidget() {
         )
 
         Row(
-            GlanceModifier.fillMaxSize().background(bg).padding(12.dp)
+            GlanceModifier.fillMaxSize().background(bg).padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
                 .clickable(actionStartActivity(intent)),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -166,17 +174,58 @@ class KanjiWidget : GlanceAppWidget() {
                     }
                 }
             }
+            // Kleine Knöpfe rechts: Stern (Favorit) und »nächstes Kanji«
+            Column(
+                GlanceModifier.fillMaxHeight().padding(start = 2.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    if (isFav) "★" else "☆",
+                    GlanceModifier.padding(6.dp).clickable(actionRunCallback<ToggleFavoriteAction>()),
+                    style = TextStyle(fontSize = 22.sp, color = if (isFav) gold else fg)
+                )
+                Text(
+                    "»",
+                    GlanceModifier.padding(6.dp).clickable(actionRunCallback<NextKanjiAction>()),
+                    style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = fg)
+                )
+            }
         }
+    }
+}
+
+/** Knopf im Widget: aktuelles Kanji als Favorit speichern oder entfernen. */
+class ToggleFavoriteAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        toggleCurrentFavorite(context)
+    }
+}
+
+/** Knopf im Widget: sofort ein neues Kanji laden. */
+class NextKanjiAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        enqueueKanjiUpdate(context, force = true, random = true)
     }
 }
 
 /**
  * Wählt ein Kanji aus den gewählten JLPT-Leveln, lädt seine Daten und zeichnet das Widget neu.
- * random = false: festes Kanji des Tages, random = true: zufälliges neues Kanji.
+ * random = false: das Kanji, das zum aktuellen Zeitfenster gehört (feste Reihenfolge),
+ * random = true: zufälliges neues Kanji, das du noch nicht im Verlauf hast.
  */
 suspend fun updateKanjiWidget(context: Context, random: Boolean = false) {
     val prefs = context.settingsStore.data.first()
     val levels = prefs.levels()
+    val slot = currentSlot(LocalDateTime.now(), prefs.toSettings())
     val all = KanjiRepository.joyoList()
 
     // JLPT-Stufe (neue Skala) jedes Kanji
@@ -192,14 +241,18 @@ suspend fun updateKanjiWidget(context: Context, random: Boolean = false) {
 
     val kanji = if (random) {
         val current = prefs.cachedKanji()?.kanji
-        pool.filter { it != current }.ifEmpty { pool }.random()
+        val seen = prefs.history().map { it.kanji }.toSet()
+        pool.filter { it !in seen }
+            .ifEmpty { pool.filter { it != current } }
+            .ifEmpty { pool }
+            .random()
     } else {
-        // feste, aber durchgemischte Reihenfolge: jeder Tag ein anderes Kanji
+        // feste, aber durchgemischte Reihenfolge: jedes Zeitfenster ein anderes Kanji
         val order = pool.shuffled(java.util.Random(42))
-        order[(LocalDate.now().toEpochDay() % order.size).toInt()]
+        order[Math.floorMod(slot, order.size.toLong()).toInt()]
     }
 
-    val data = KanjiRepository.load(kanji, jlptName(levelOf[kanji] ?: "0"))
+    val data = KanjiRepository.load(kanji, jlptName(levelOf[kanji] ?: "0")).copy(slot = slot)
     context.settingsStore.edit { p ->
         p[Keys.cache] = cacheJson.encodeToString(data)
         p[Keys.history] = cacheJson.encodeToString(p.history().withFront(data))
@@ -207,12 +260,33 @@ suspend fun updateKanjiWidget(context: Context, random: Boolean = false) {
     KanjiWidget().updateAll(context)
 }
 
-/** Zeigt ein Kanji aus dem Verlauf wieder im Widget an. */
-suspend fun showKanjiFromHistory(context: Context, entry: CachedKanji) {
-    val today = entry.copy(date = LocalDate.now().toString())
+/** Zeigt ein gespeichertes Kanji (aus Verlauf oder Favoriten) im Widget an. */
+suspend fun showKanjiInWidget(context: Context, entry: CachedKanji) {
+    val prefs = context.settingsStore.data.first()
+    val slot = currentSlot(LocalDateTime.now(), prefs.toSettings())
+    val shown = entry.copy(date = LocalDate.now().toString(), slot = slot)
     context.settingsStore.edit { p ->
-        p[Keys.cache] = cacheJson.encodeToString(today)
-        p[Keys.history] = cacheJson.encodeToString(p.history().withFront(today))
+        p[Keys.cache] = cacheJson.encodeToString(shown)
+        p[Keys.history] = cacheJson.encodeToString(p.history().withFront(shown))
     }
     KanjiWidget().updateAll(context)
+}
+
+/** Favorit setzen oder entfernen. Gespeichert wird das Kanji mit allen Daten. */
+suspend fun toggleFavorite(context: Context, entry: CachedKanji) {
+    context.settingsStore.edit { p ->
+        val list = p.favorites()
+        val updated = if (list.any { it.kanji == entry.kanji }) {
+            list.filter { it.kanji != entry.kanji }
+        } else {
+            listOf(entry) + list
+        }
+        p[Keys.favorites] = cacheJson.encodeToString(updated)
+    }
+    KanjiWidget().updateAll(context)
+}
+
+suspend fun toggleCurrentFavorite(context: Context) {
+    val current = context.settingsStore.data.first().cachedKanji() ?: return
+    toggleFavorite(context, current)
 }

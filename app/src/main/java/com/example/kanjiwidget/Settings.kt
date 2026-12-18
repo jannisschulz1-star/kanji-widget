@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.glance.appwidget.updateAll
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.time.LocalDateTime
 
 val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -32,7 +33,10 @@ data class WidgetSettings(
     val textSize: Int = 12,
     val darkText: Boolean = false,
     val bgOpacity: Int = 80,
-    val fontStyle: Int = 0   // 0 = serifenlos, 1 = Serifen, 2 = traditionell
+    val fontStyle: Int = 0,   // 0 = serifenlos, 1 = Serifen, 2 = traditionell
+    val perDay: Int = 1,      // wie viele Kanji pro Tag
+    val startHour: Int = 7,   // Wechsel nur ab dieser Uhrzeit ...
+    val endHour: Int = 24     // ... bis zu dieser Uhrzeit
 )
 
 object Keys {
@@ -54,6 +58,10 @@ object Keys {
     val fontStyle = intPreferencesKey("font_style")
     val history = stringPreferencesKey("history_v1")
     val language = stringPreferencesKey("language")
+    val favorites = stringPreferencesKey("favorites_v1")
+    val perDay = intPreferencesKey("per_day")
+    val startHour = intPreferencesKey("start_hour")
+    val endHour = intPreferencesKey("end_hour")
     val cache = stringPreferencesKey("cache_v2")
     val levels = stringSetPreferencesKey("jlpt_levels_v2")
     val jlptIndex = stringPreferencesKey("jlpt_index_v2")
@@ -77,7 +85,10 @@ fun Preferences.toSettings(): WidgetSettings {
         textSize = this[Keys.textSize] ?: d.textSize,
         darkText = this[Keys.darkText] ?: d.darkText,
         bgOpacity = this[Keys.bgOpacity] ?: d.bgOpacity,
-        fontStyle = this[Keys.fontStyle] ?: d.fontStyle
+        fontStyle = this[Keys.fontStyle] ?: d.fontStyle,
+        perDay = this[Keys.perDay] ?: d.perDay,
+        startHour = this[Keys.startHour] ?: d.startHour,
+        endHour = this[Keys.endHour] ?: d.endHour
     )
 }
 
@@ -130,7 +141,8 @@ data class CachedKanji(
     val on: List<String> = emptyList(),
     val kun: List<String> = emptyList(),
     val words: List<CachedWord> = emptyList(),
-    val date: String = ""
+    val date: String = "",
+    val slot: Long = -1L   // Nummer des Zeitfensters, zu dem das Kanji angezeigt wird
 )
 
 val cacheJson = Json { ignoreUnknownKeys = true }
@@ -152,6 +164,31 @@ fun Preferences.history(): List<CachedKanji> =
 /** Stellt ein Kanji an die erste Stelle (ohne Doppelte), maximal HISTORY_SIZE Einträge. */
 fun List<CachedKanji>.withFront(k: CachedKanji): List<CachedKanji> =
     (listOf(k) + filter { it.kanji != k.kanji }).take(HISTORY_SIZE)
+
+// ---------- Favoriten: dauerhaft gespeicherte Kanji mit allen Daten ----------
+
+fun Preferences.favorites(): List<CachedKanji> =
+    this[Keys.favorites]?.let {
+        runCatching { cacheJson.decodeFromString<List<CachedKanji>>(it) }.getOrNull()
+    } ?: emptyList()
+
+// ---------- Zeitplan: wie viele Kanji pro Tag, und nur innerhalb eines Zeitfensters ----------
+
+/**
+ * Nummer des aktuellen Kanji-Zeitfensters (fortlaufend über alle Tage).
+ * Das Zeitfenster zwischen startHour und endHour wird in perDay gleich lange Abschnitte geteilt.
+ * Vor dem ersten Abschnitt (z. B. nachts) bleibt der letzte Abschnitt des Vortags aktiv.
+ */
+fun currentSlot(now: LocalDateTime, s: WidgetSettings): Long {
+    val n = s.perDay.coerceIn(1, 10)
+    val day = now.toLocalDate().toEpochDay()
+    val startMin = s.startHour.coerceIn(0, 23) * 60
+    val windowMin = ((s.endHour.coerceIn(1, 24) * 60) - startMin).coerceAtLeast(60)
+    val minutes = now.hour * 60 + now.minute
+    if (minutes < startMin) return (day - 1) * n + (n - 1)
+    val k = ((minutes - startMin) * n / windowMin).coerceAtMost(n - 1)
+    return day * n + k
+}
 
 // ---------- Aus Daten + Einstellungen werden die anzuzeigenden Zeilen ----------
 

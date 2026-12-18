@@ -15,6 +15,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,6 +119,7 @@ fun SettingsScreen() {
     val levels = prefs.levels()
     val index = prefs.jlptIndex()
     val history = prefs.history()
+    val favorites = prefs.favorites()
     var tab by remember { mutableIntStateOf(0) }
 
     val version = remember {
@@ -130,11 +132,16 @@ fun SettingsScreen() {
         scope.launch { context.saveSetting(key, value) }
     }
 
+    fun toggleFav(entry: CachedKanji) {
+        scope.launch { toggleFavorite(context, entry) }
+    }
+
     val fontOptions = listOf(
         KanjiFonts.SANS to str.fontSans,
         KanjiFonts.SERIF to str.fontSerif,
         KanjiFonts.TRADITIONAL to str.fontTrad
     )
+    val currentIsFav = cache != null && favorites.any { it.kanji == cache.kanji }
 
     Column(
         Modifier
@@ -144,25 +151,45 @@ fun SettingsScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ganz oben: neues, zufälliges Kanji
-        Button(
-            onClick = {
-                Toast.makeText(context, str.loadingToast, Toast.LENGTH_SHORT).show()
-                enqueueKanjiUpdate(context, force = true, random = true)
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text(str.newKanji) }
+        // Ganz oben: neues, zufälliges Kanji und Stern für das aktuelle Kanji
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = {
+                    Toast.makeText(context, str.loadingToast, Toast.LENGTH_SHORT).show()
+                    enqueueKanjiUpdate(context, force = true, random = true)
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text(str.newKanji) }
+
+            if (currentIsFav) {
+                Button(onClick = { cache?.let { toggleFav(it) } }) { Text("★") }
+            } else {
+                OutlinedButton(
+                    onClick = { cache?.let { toggleFav(it) } },
+                    enabled = cache != null
+                ) { Text("☆") }
+            }
+        }
 
         Preview(cache, s, str)
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TabButton(str.tabSettings, tab == 0, Modifier.weight(1f)) { tab = 0 }
             TabButton(str.tabHistory(history.size), tab == 1, Modifier.weight(1f)) { tab = 1 }
+            TabButton(str.tabFavorites(favorites.size), tab == 2, Modifier.weight(1f)) { tab = 2 }
         }
 
         if (tab == 1) {
-            HistoryList(history, s, str, lang) { entry ->
-                scope.launch { showKanjiFromHistory(context, entry) }
+            HistoryList(history, favorites, s, str, lang, onToggleFav = { toggleFav(it) }) { entry ->
+                scope.launch { showKanjiInWidget(context, entry) }
+            }
+        } else if (tab == 2) {
+            FavoritesList(favorites, s, str, onToggleFav = { toggleFav(it) }) { entry ->
+                scope.launch { showKanjiInWidget(context, entry) }
             }
         } else {
             Section("Sprache / Language")
@@ -196,6 +223,28 @@ fun SettingsScreen() {
             }
             if (index == null) {
                 Text(str.jlptLoading, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Section(str.secSchedule)
+            SliderRow(str.perDay, s.perDay, 1..10) { v ->
+                scope.launch {
+                    context.saveSetting(Keys.perDay, v)
+                    enqueueKanjiUpdate(context, force = false)
+                }
+            }
+            SliderRow(str.fromHour, s.startHour, 0..23, unit = str.hourUnit) { v ->
+                scope.launch {
+                    context.saveSetting(Keys.startHour, v)
+                    if (s.endHour <= v) context.saveSetting(Keys.endHour, v + 1)
+                    enqueueKanjiUpdate(context, force = false)
+                }
+            }
+            SliderRow(str.toHour, s.endHour, 1..24, unit = str.hourUnit) { v ->
+                scope.launch {
+                    context.saveSetting(Keys.endHour, v)
+                    if (s.startHour >= v) context.saveSetting(Keys.startHour, v - 1)
+                    enqueueKanjiUpdate(context, force = false)
+                }
             }
 
             Section(str.secFont)
@@ -265,10 +314,15 @@ fun SettingsScreen() {
 
 @Composable
 private fun TabButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val padding = PaddingValues(horizontal = 4.dp)
     if (selected) {
-        Button(onClick = onClick, modifier = modifier) { Text(label) }
+        Button(onClick = onClick, modifier = modifier, contentPadding = padding) {
+            Text(label, fontSize = 13.sp, maxLines = 1)
+        }
     } else {
-        OutlinedButton(onClick = onClick, modifier = modifier) { Text(label) }
+        OutlinedButton(onClick = onClick, modifier = modifier, contentPadding = padding) {
+            Text(label, fontSize = 13.sp, maxLines = 1)
+        }
     }
 }
 
@@ -310,7 +364,7 @@ private fun SliderRow(
             value = local,
             onValueChange = { local = it },
             valueRange = range.first.toFloat()..range.last.toFloat(),
-            steps = if (span <= 20) span - 1 else 0,
+            steps = if (span <= 25) span - 1 else 0,
             onValueChangeFinished = { onDone(local.toInt()) }
         )
     }
@@ -320,9 +374,11 @@ private fun SliderRow(
 @Composable
 private fun HistoryList(
     history: List<CachedKanji>,
+    favorites: List<CachedKanji>,
     s: WidgetSettings,
     str: Strings,
     lang: String,
+    onToggleFav: (CachedKanji) -> Unit,
     onShow: (CachedKanji) -> Unit
 ) {
     val context = LocalContext.current
@@ -333,6 +389,7 @@ private fun HistoryList(
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
 
     history.forEach { h ->
+        val isFav = favorites.any { it.kanji == h.kanji }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -366,10 +423,101 @@ private fun HistoryList(
                     Text(niceDate(h.date, lang), style = MaterialTheme.typography.labelSmall)
                 }
             }
+            TextButton(onClick = { onToggleFav(h) }) { Text(if (isFav) "★" else "☆") }
             TextButton(onClick = { onShow(h) }) { Text(str.toWidget) }
         }
         HorizontalDivider()
     }
+}
+
+/** Dauerhaft gespeicherte Kanji mit allen Daten. */
+@Composable
+private fun FavoritesList(
+    favorites: List<CachedKanji>,
+    s: WidgetSettings,
+    str: Strings,
+    onToggleFav: (CachedKanji) -> Unit,
+    onShow: (CachedKanji) -> Unit
+) {
+    if (favorites.isEmpty()) {
+        Text(str.emptyFavorites)
+        return
+    }
+    favorites.forEach { f ->
+        FavoriteCard(f, s, str, onShow = { onShow(f) }, onRemove = { onToggleFav(f) })
+    }
+}
+
+@Composable
+private fun FavoriteCard(
+    h: CachedKanji,
+    s: WidgetSettings,
+    str: Strings,
+    onShow: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val context = LocalContext.current
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    // Bei Favoriten werden immer alle Daten gezeigt, unabhängig von den Widget-Einstellungen
+    val full = remember(s) {
+        s.copy(
+            showJlpt = true, showStrokes = true, showGrade = true,
+            showMeanings = true, meaningCount = 5,
+            showOn = true, showKun = true,
+            showWords = true, wordCount = 6,
+            showWordReading = true, showWordMeaning = true
+        )
+    }
+    val c = remember(h, full, str) { buildContent(h, full, str) }
+    val img = remember(h.kanji, s.fontStyle, textColor) {
+        renderKanji(context, h.kanji, 48, s.fontStyle, textColor)
+    }
+    val wordImages = remember(c.words, textColor) {
+        c.words.map { renderWord(context, it.written, it.reading, 13, textColor) }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable { openJisho(context, h.kanji) }
+            .padding(vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                bitmap = img.bitmap.asImageBitmap(),
+                contentDescription = h.kanji,
+                modifier = Modifier.size(img.widthDp.dp, img.heightDp.dp)
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                if (c.meanings.isNotEmpty()) {
+                    Text(c.meanings, fontWeight = FontWeight.Bold, maxLines = 3)
+                }
+                if (c.info.isNotEmpty()) {
+                    Text(c.info, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            TextButton(onClick = onRemove) { Text("★") }
+            TextButton(onClick = onShow) { Text(str.toWidget) }
+        }
+        if (c.on.isNotEmpty()) Text(c.on)
+        if (c.kun.isNotEmpty()) Text(c.kun)
+        c.words.forEachIndexed { i, w ->
+            val wi = wordImages.getOrNull(i)
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.Bottom) {
+                if (wi != null) {
+                    Image(
+                        bitmap = wi.bitmap.asImageBitmap(),
+                        contentDescription = w.written,
+                        modifier = Modifier.size(wi.widthDp.dp, wi.heightDp.dp)
+                    )
+                }
+                if (w.gloss.isNotEmpty()) {
+                    Text(" - ${w.gloss}", Modifier.weight(1f), fontSize = 12.sp)
+                }
+            }
+        }
+    }
+    HorizontalDivider()
 }
 
 /** Vorschau, die das Widget nachbildet. */

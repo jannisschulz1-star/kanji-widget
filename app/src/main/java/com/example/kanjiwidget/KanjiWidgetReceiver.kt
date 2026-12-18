@@ -15,7 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.flow.first
-import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 
 private val networkConstraint = Constraints.Builder()
@@ -45,9 +45,9 @@ fun enqueueIndexBuild(context: Context) {
         .enqueueUniqueWork("jlpt_index", ExistingWorkPolicy.KEEP, request)
 }
 
-/** Prüft alle 3 Stunden, ob es ein neues Kanji für den heutigen Tag gibt. */
+/** Prüft alle 30 Minuten, ob ein neues Kanji-Zeitfenster begonnen hat. */
 fun scheduleKanjiUpdates(context: Context) {
-    val request = PeriodicWorkRequestBuilder<KanjiWorker>(3, TimeUnit.HOURS)
+    val request = PeriodicWorkRequestBuilder<KanjiWorker>(30, TimeUnit.MINUTES)
         .setConstraints(networkConstraint)
         .build()
     WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -80,7 +80,8 @@ class KanjiWorker(ctx: Context, params: WorkerParameters) :
         val force = inputData.getBoolean("force", false)
         val random = inputData.getBoolean("random", false)
         val prefs = applicationContext.settingsStore.data.first()
-        val upToDate = prefs.cachedKanji()?.date == LocalDate.now().toString()
+        val slot = currentSlot(LocalDateTime.now(), prefs.toSettings())
+        val upToDate = prefs.cachedKanji()?.slot == slot
         if (force || !upToDate) {
             updateKanjiWidget(applicationContext, random)
         }
