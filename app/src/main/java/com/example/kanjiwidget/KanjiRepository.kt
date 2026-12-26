@@ -3,6 +3,8 @@ package com.example.kanjiwidget
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,6 +15,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.LocalDate
+import java.util.concurrent.TimeUnit
 
 @Serializable
 data class KanjiInfo(
@@ -46,7 +49,10 @@ data class Word(
 data class JlptEntry(val jlpt_new: Int? = null)
 
 object KanjiRepository {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
     private val json = Json { ignoreUnknownKeys = true }
     private const val BASE = "https://kanjiapi.dev/v1"
 
@@ -116,10 +122,16 @@ object KanjiRepository {
         return score
     }
 
-    /** Lädt alle Daten (Lesungen, Bedeutungen, Vokabeln) eines Kanji. */
-    suspend fun load(kanji: String, jlptLabel: String): CachedKanji = withContext(Dispatchers.IO) {
-        val info = json.decodeFromString<KanjiInfo>(fetchWithRetry("$BASE/kanji/$kanji"))
-        val words = json.decodeFromString<List<Word>>(fetchWithRetry("$BASE/words/$kanji"))
+    /** Lädt alle Daten (Lesungen, Bedeutungen, Vokabeln) eines Kanji. Beide Abfragen laufen gleichzeitig. */
+    suspend fun load(kanji: String, jlptLabel: String): CachedKanji = coroutineScope {
+        val infoJob = async(Dispatchers.IO) {
+            json.decodeFromString<KanjiInfo>(fetchWithRetry("$BASE/kanji/$kanji"))
+        }
+        val wordsJob = async(Dispatchers.IO) {
+            json.decodeFromString<List<Word>>(fetchWithRetry("$BASE/words/$kanji"))
+        }
+        val info = infoJob.await()
+        val words = wordsJob.await()
             .mapNotNull { w ->
                 // die Schreibweise nehmen, die das Kanji enthält und am häufigsten ist
                 val candidates = w.variants.filter { kanji in it.written }.ifEmpty { w.variants }

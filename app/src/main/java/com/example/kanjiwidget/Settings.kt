@@ -12,7 +12,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.glance.appwidget.updateAll
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 
 val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -62,6 +64,8 @@ object Keys {
     val perDay = intPreferencesKey("per_day")
     val startHour = intPreferencesKey("start_hour")
     val endHour = intPreferencesKey("end_hour")
+    val seen = stringSetPreferencesKey("seen_v1")
+    val prefetch = stringPreferencesKey("prefetch_v1")
     val cache = stringPreferencesKey("cache_v2")
     val levels = stringSetPreferencesKey("jlpt_levels_v2")
     val jlptIndex = stringPreferencesKey("jlpt_index_v2")
@@ -142,7 +146,7 @@ data class CachedKanji(
     val kun: List<String> = emptyList(),
     val words: List<CachedWord> = emptyList(),
     val date: String = "",
-    val slot: Long = -1L   // Nummer des Zeitfensters, zu dem das Kanji angezeigt wird
+    val shownAt: Long = 0L   // Zeitpunkt (ms), seit dem das Kanji im Widget steht
 )
 
 val cacheJson = Json { ignoreUnknownKeys = true }
@@ -152,18 +156,29 @@ fun Preferences.cachedKanji(): CachedKanji? =
         runCatching { cacheJson.decodeFromString<CachedKanji>(it) }.getOrNull()
     }
 
-// ---------- Verlauf: die zuletzt angezeigten Kanji ----------
+// ---------- Verlauf: die Kanji der letzten 10 Tage ----------
 
-const val HISTORY_SIZE = 10
+const val HISTORY_DAYS = 10
+const val HISTORY_MAX = 300   // Obergrenze, falls sehr oft »nächstes Kanji« gedrückt wird
 
-fun Preferences.history(): List<CachedKanji> =
-    this[Keys.history]?.let {
+private fun historyCutoff(): String = LocalDate.now().minusDays(HISTORY_DAYS - 1L).toString()
+
+/** Verlauf, neueste zuerst. Einträge, die älter als 10 Tage sind, fallen heraus. */
+fun Preferences.history(): List<CachedKanji> {
+    val cutoff = historyCutoff()
+    val all = this[Keys.history]?.let {
         runCatching { cacheJson.decodeFromString<List<CachedKanji>>(it) }.getOrNull()
     } ?: emptyList()
+    return all.filter { it.date >= cutoff }   // ISO-Datum, lässt sich als Text vergleichen
+}
 
-/** Stellt ein Kanji an die erste Stelle (ohne Doppelte), maximal HISTORY_SIZE Einträge. */
-fun List<CachedKanji>.withFront(k: CachedKanji): List<CachedKanji> =
-    (listOf(k) + filter { it.kanji != k.kanji }).take(HISTORY_SIZE)
+/** Stellt ein Kanji an die erste Stelle (ohne Doppelte) und entfernt zu alte Einträge. */
+fun List<CachedKanji>.withFront(k: CachedKanji): List<CachedKanji> {
+    val cutoff = historyCutoff()
+    return (listOf(k) + filter { it.kanji != k.kanji })
+        .filter { it.date >= cutoff }
+        .take(HISTORY_MAX)
+}
 
 // ---------- Favoriten: dauerhaft gespeicherte Kanji mit allen Daten ----------
 
@@ -174,20 +189,37 @@ fun Preferences.favorites(): List<CachedKanji> =
 
 // ---------- Zeitplan: wie viele Kanji pro Tag, und nur innerhalb eines Zeitfensters ----------
 
+/** Das im Voraus geladene nächste Kanji (damit der »Weiter«-Knopf sofort reagiert). */
+fun Preferences.prefetched(): CachedKanji? =
+    this[Keys.prefetch]?.let {
+        runCatching { cacheJson.decodeFromString<CachedKanji>(it) }.getOrNull()
+    }
+
 /**
- * Nummer des aktuellen Kanji-Zeitfensters (fortlaufend über alle Tage).
+ * Beginn des aktuellen Kanji-Zeitfensters in Millisekunden.
  * Das Zeitfenster zwischen startHour und endHour wird in perDay gleich lange Abschnitte geteilt.
  * Vor dem ersten Abschnitt (z. B. nachts) bleibt der letzte Abschnitt des Vortags aktiv.
+ * Ein Kanji ist aktuell, wenn es seit Beginn dieses Abschnitts angezeigt wird.
  */
-fun currentSlot(now: LocalDateTime, s: WidgetSettings): Long {
+fun slotStartMillis(now: LocalDateTime, s: WidgetSettings): Long {
     val n = s.perDay.coerceIn(1, 10)
-    val day = now.toLocalDate().toEpochDay()
     val startMin = s.startHour.coerceIn(0, 23) * 60
     val windowMin = ((s.endHour.coerceIn(1, 24) * 60) - startMin).coerceAtLeast(60)
     val minutes = now.hour * 60 + now.minute
-    if (minutes < startMin) return (day - 1) * n + (n - 1)
-    val k = ((minutes - startMin) * n / windowMin).coerceAtMost(n - 1)
-    return day * n + k
+    val today = now.toLocalDate()
+
+    val date: LocalDate
+    val offsetMin: Int
+    if (minutes < startMin) {
+        date = today.minusDays(1)
+        offsetMin = startMin + ((n - 1) * windowMin + n - 1) / n
+    } else {
+        val k = ((minutes - startMin) * n / windowMin).coerceAtMost(n - 1)
+        date = today
+        offsetMin = startMin + (k * windowMin + n - 1) / n
+    }
+    return date.atStartOfDay().plusMinutes(offsetMin.toLong())
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 }
 
 // ---------- Aus Daten + Einstellungen werden die anzuzeigenden Zeilen ----------

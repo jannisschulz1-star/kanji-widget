@@ -14,8 +14,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.flow.first
-import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 
 private val networkConstraint = Constraints.Builder()
@@ -24,8 +22,8 @@ private val networkConstraint = Constraints.Builder()
 
 /**
  * Einmalige Aktualisierung.
- * force = true: auch laden, wenn das Kanji von heute schon da ist.
- * random = true: zufälliges neues Kanji statt dem Kanji des Tages.
+ * random = true: nächstes Kanji (Knopf), force = true ohne random: JLPT-Auswahl wurde geändert,
+ * beides false: nur wechseln, wenn ein neues Zeitfenster begonnen hat.
  */
 fun enqueueKanjiUpdate(context: Context, force: Boolean, random: Boolean = false) {
     val request = OneTimeWorkRequestBuilder<KanjiWorker>()
@@ -34,6 +32,15 @@ fun enqueueKanjiUpdate(context: Context, force: Boolean, random: Boolean = false
         .build()
     WorkManager.getInstance(context)
         .enqueueUniqueWork("kanji_now", ExistingWorkPolicy.REPLACE, request)
+}
+
+/** Lädt das nächste Kanji im Hintergrund vor, damit der »Weiter«-Knopf sofort reagiert. */
+fun enqueuePrefetch(context: Context) {
+    val request = OneTimeWorkRequestBuilder<KanjiPrefetchWorker>()
+        .setConstraints(networkConstraint)
+        .build()
+    WorkManager.getInstance(context)
+        .enqueueUniqueWork("kanji_prefetch", ExistingWorkPolicy.KEEP, request)
 }
 
 /** Baut (falls noch nicht vorhanden) die JLPT-Liste im Hintergrund auf. */
@@ -79,15 +86,28 @@ class KanjiWorker(ctx: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result = try {
         val force = inputData.getBoolean("force", false)
         val random = inputData.getBoolean("random", false)
-        val prefs = applicationContext.settingsStore.data.first()
-        val slot = currentSlot(LocalDateTime.now(), prefs.toSettings())
-        val upToDate = prefs.cachedKanji()?.slot == slot
-        if (force || !upToDate) {
-            updateKanjiWidget(applicationContext, random)
+        val mode = when {
+            random -> Advance.NEXT
+            force -> Advance.LEVELS
+            else -> Advance.DUE
         }
+        advanceKanji(applicationContext, mode)
+        // Vorrat für den nächsten Tipp auf »Weiter« auffüllen (Fehler hier sind unkritisch)
+        runCatching { prefetchKanji(applicationContext) }
         Result.success()
     } catch (e: Exception) {
         Result.retry()
+    }
+}
+
+class KanjiPrefetchWorker(ctx: Context, params: WorkerParameters) :
+    CoroutineWorker(ctx, params) {
+
+    override suspend fun doWork(): Result = try {
+        prefetchKanji(applicationContext)
+        Result.success()
+    } catch (e: Exception) {
+        if (runAttemptCount >= 3) Result.failure() else Result.retry()
     }
 }
 

@@ -159,8 +159,14 @@ fun SettingsScreen() {
         ) {
             Button(
                 onClick = {
-                    Toast.makeText(context, str.loadingToast, Toast.LENGTH_SHORT).show()
-                    enqueueKanjiUpdate(context, force = true, random = true)
+                    scope.launch {
+                        // zuerst aus dem Vorrat (sofort), sonst aus dem Internet laden
+                        if (!advanceKanji(context, Advance.NEXT, allowNetwork = false)) {
+                            Toast.makeText(context, str.loadingToast, Toast.LENGTH_SHORT).show()
+                            enqueueKanjiUpdate(context, force = true, random = true)
+                        }
+                        enqueuePrefetch(context)
+                    }
                 },
                 modifier = Modifier.weight(1f)
             ) { Text(str.newKanji) }
@@ -370,7 +376,17 @@ private fun SliderRow(
     }
 }
 
-/** Die letzten 10 angezeigten Kanji. */
+private fun dayLabel(iso: String, str: Strings, lang: String): String {
+    val d = runCatching { LocalDate.parse(iso) }.getOrNull() ?: return iso
+    val today = LocalDate.now()
+    return when (d) {
+        today -> str.today
+        today.minusDays(1) -> str.yesterday
+        else -> niceDate(iso, lang)
+    }
+}
+
+/** Die Kanji der letzten 10 Tage, nach Tag gruppiert. */
 @Composable
 private fun HistoryList(
     history: List<CachedKanji>,
@@ -388,7 +404,17 @@ private fun HistoryList(
     }
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
 
+    var lastDate = ""
     history.forEach { h ->
+        if (h.date != lastDate) {
+            lastDate = h.date
+            Text(
+                dayLabel(h.date, str, lang),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
         val isFav = favorites.any { it.kanji == h.kanji }
         Row(
             Modifier
@@ -418,9 +444,6 @@ private fun HistoryList(
                 ).joinToString("  |  ")
                 if (details.isNotEmpty()) {
                     Text(details, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                }
-                if (h.date.isNotEmpty()) {
-                    Text(niceDate(h.date, lang), style = MaterialTheme.typography.labelSmall)
                 }
             }
             TextButton(onClick = { onToggleFav(h) }) { Text(if (isFav) "★" else "☆") }
