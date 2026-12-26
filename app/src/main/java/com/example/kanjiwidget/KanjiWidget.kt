@@ -225,9 +225,16 @@ private fun NextButton(fg: ColorProvider) {
 
 @Composable
 private fun AppButton(icon: RenderedImage, fg: ColorProvider) {
+    // Die App über ihren Klassennamen öffnen
+    val openApp = actionStartActivity(
+        Intent().setClassName(
+            "com.example.kanjiwidget",
+            "com.example.kanjiwidget.MainActivity"
+        )
+    )
     Box(
         GlanceModifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
-            .clickable(actionStartActivity<MainActivity>())
+            .clickable(openApp)
     ) {
         Image(
             provider = ImageProvider(icon.bitmap),
